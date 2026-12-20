@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { motion, useAnimationFrame } from 'framer-motion';
 import { useAuth } from '../context/AuthContext';
+import { resendVerification } from '../services/authService';
+import { isOrganizationRegistrationEnabled } from '../services/organizationService';
 
 // Animated abstract orchestrator SVG for the left panel
 function OrchestratorAbstract() {
@@ -138,10 +140,14 @@ function OrchestratorAbstract() {
 export default function AuthPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
+  const { search } = useLocation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [verificationPending, setVerificationPending] = useState(false);
+  const [resendLoading, setResendLoading] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -150,11 +156,18 @@ export default function AuthPage() {
       return;
     }
     setError('');
+    setVerificationPending(false);
     setLoading(true);
     try {
       await login(email, password);
       navigate('/authorizing');
     } catch (err) {
+      if (err?.code === 'EMAIL_VERIFICATION_REQUIRED') {
+        setPassword('');
+        setVerificationPending(true);
+        setError('Verify your email address before signing in.');
+        return;
+      }
       // The backend distinguishes a rejected credential from an unreachable
       // server, and the message says which. An unreachable server is never
       // reported as a successful sign-in.
@@ -165,6 +178,31 @@ export default function AuthPage() {
       }
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleResend = async () => {
+    if (resendLoading || resendCooldown > 0 || !email.trim()) return;
+    setResendLoading(true);
+    setError('');
+    try {
+      const result = await resendVerification(email);
+      const cooldown = Number(result?.data?.cooldown_seconds) || 300;
+      setResendCooldown(cooldown);
+      const timer = window.setInterval(() => {
+        setResendCooldown((value) => {
+          if (value <= 1) {
+            window.clearInterval(timer);
+            return 0;
+          }
+          return value - 1;
+        });
+      }, 1000);
+      setError('If verification is required, instructions will be sent.');
+    } catch {
+      setError('We could not request verification instructions. Please try again later.');
+    } finally {
+      setResendLoading(false);
     }
   };
 
@@ -222,6 +260,9 @@ export default function AuthPage() {
 
           <div className="auth-panel-header">
             <h2 className="auth-panel-title">Welcome back.</h2>
+            {new URLSearchParams(search).get('passwordChanged') === '1' && (
+              <p role="status">Password updated. Sign in with your new password.</p>
+            )}
             <p className="auth-panel-subtitle">Sign in to your workspace.</p>
           </div>
 
@@ -262,6 +303,24 @@ export default function AuthPage() {
               </motion.p>
             )}
 
+            {verificationPending && (
+              <div className="auth-verification-notice" role="status">
+                <p>Verification is required before this administrator account can sign in.</p>
+                <button
+                  type="button"
+                  className="auth-secondary-button"
+                  onClick={handleResend}
+                  disabled={resendLoading || resendCooldown > 0 || !email.trim()}
+                >
+                  {resendLoading
+                    ? 'Sending…'
+                    : resendCooldown > 0
+                      ? `Resend available in ${resendCooldown}s`
+                      : 'Resend verification email'}
+                </button>
+              </div>
+            )}
+
             <motion.button
               type="submit"
               className="auth-submit"
@@ -276,6 +335,14 @@ export default function AuthPage() {
               ) : 'Sign In →'}
             </motion.button>
           </form>
+
+          <Link className="auth-forgot auth-recovery-link" to="/forgot-password">
+            Forgot password?
+          </Link>
+
+          {isOrganizationRegistrationEnabled() && (
+            <p className="auth-switch">Need a workspace? <Link to="/register">Register your organization</Link></p>
+          )}
 
           <div className="auth-security">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">

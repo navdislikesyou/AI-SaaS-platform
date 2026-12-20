@@ -18,13 +18,18 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 #: Global engine and session maker instances (set during app startup).
 _engine: AsyncEngine | None = None
@@ -69,6 +74,34 @@ def to_async_url(url: str) -> str:
     if url.startswith("postgres://"):
         return url.replace("postgres://", "postgresql+asyncpg://", 1)
     return url
+
+
+def migration_heads() -> tuple[str, ...]:
+    """Discover all Alembic heads from the repository."""
+    backend_dir = Path(__file__).resolve().parents[2]
+    script = ScriptDirectory.from_config(Config(str(backend_dir / "alembic.ini")))
+    return tuple(script.get_heads())
+
+
+async def require_migration_head() -> None:
+    """Reject persistent databases that are not at the discovered Alembic head."""
+    if _engine is None:
+        raise RuntimeError("Database not initialized. Call init_engine() during startup.")
+    async with _engine.connect() as connection:
+        try:
+            result = await connection.execute(text("SELECT version_num FROM alembic_version"))
+            revision: list[str] = list(result.scalars().all())
+        except Exception as exc:
+            raise RuntimeError(
+                "Database migrations are required before application startup."
+            ) from exc
+    heads = migration_heads()
+    if len(heads) != 1:
+        raise RuntimeError("Application startup requires exactly one Alembic migration head.")
+    if revision != list(heads):
+        raise RuntimeError(
+            f"Database migrations are required before application startup (expected {heads[0]})."
+        )
 
 
 async def shutdown_engine() -> None:

@@ -88,9 +88,26 @@ describe('Navigation', () => {
   });
 
   it('shows the organization the user belongs to', () => {
-    renderNav({ id: 'user-1', name: 'Aarti Rao', role: 'admin', organizationId: 'org-42' }, true);
+    renderNav(
+      {
+        id: 'user-1',
+        name: 'Aarti Rao',
+        role: 'admin',
+        organizationId: 'org-42',
+        organizationName: 'Northwind Technologies',
+      },
+      true,
+    );
 
-    expect(screen.getByText('org-42')).toBeInTheDocument();
+    expect(screen.getByText('Northwind Technologies')).toBeInTheDocument();
+    expect(screen.queryByText('org-42')).not.toBeInTheDocument();
+  });
+
+  it('uses a safe fallback for legacy users without an organization name', () => {
+    renderNav({ id: 'user-1', name: 'Legacy User', role: 'admin', organizationId: 'org-42' }, true);
+
+    expect(screen.getByText('Organization Workspace')).toBeInTheDocument();
+    expect(screen.queryByText('org-42')).not.toBeInTheDocument();
   });
 
   it('signs the user out through the auth context', async () => {

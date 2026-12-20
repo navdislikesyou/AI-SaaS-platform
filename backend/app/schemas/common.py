@@ -125,6 +125,7 @@ class UserPublic(BaseModel):
         full_name: User's full name.
         role: User role (employee/manager/admin).
         organization_id: UUID of the owning organization, or ``None``.
+        organization_name: Display name of the owning organization, or ``None``.
         is_active: Whether the account is active.
         token_version: Current token version for revocation tracking.
         access_token: Access JWT, returned only by the auth endpoints. ``None``
@@ -138,6 +139,9 @@ class UserPublic(BaseModel):
     full_name: str
     role: str
     organization_id: str | None = None
+    organization_name: str | None = None
+    email_verification_required: bool = False
+    email_verified_at: datetime | None = None
     is_active: bool
     token_version: int
     access_token: str | None = None
@@ -171,3 +175,45 @@ class UserSummary(BaseModel):
     role: str
     organization_id: str | None = None
     is_active: bool
+
+
+class AccountProfileUpdate(BaseModel):
+    """Fields a user may change on their own profile."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: str = Field(min_length=1, max_length=191)
+
+
+class EmailChangeRequest(BaseModel):
+    """Request a verified email change."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    new_email: str = Field(min_length=3, max_length=191)
+    current_password: str = Field(min_length=1)
+
+
+class CurrentEmailVerificationRequest(BaseModel):
+    """Request current-email verification with the current password."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(min_length=1)
+
+
+class EmailChangeTokenRequest(BaseModel):
+    """Confirm an email account operation with an opaque token."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=1)
+    current_password: str | None = Field(default=None, min_length=1)
+
+
+class EmailChangeStatus(BaseModel):
+    """Safe metadata for a pending email-change request."""
+
+    pending: bool
+    requested_email: str | None = None
+    expires_at: datetime | None = None

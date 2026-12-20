@@ -11,6 +11,7 @@ import {
   Users,
   Settings,
   LogOut,
+  Building2,
   Menu,
   X,
   Radio,
@@ -96,8 +97,10 @@ export default function Navigation() {
       {/* Workspace Switcher */}
       <div className="saas-workspace-pill">
         <div className="saas-workspace-name">
-          <div className="saas-workspace-dot" />
-          <span>{user?.organizationId || 'Your organization'}</span>
+          <Building2 size={15} aria-hidden="true" />
+          <span title={user?.organizationName || undefined}>
+            {user?.organizationName || 'Organization Workspace'}
+          </span>
         </div>
       </div>
 

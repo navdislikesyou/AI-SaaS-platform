@@ -31,6 +31,7 @@ const PROFILE = {
   full_name: 'Aarti Rao',
   role: 'manager',
   organization_id: 'org-1',
+  organization_name: 'Northwind Technologies',
   is_active: true,
   token_version: 3,
   access_token: 'token-abc',
@@ -66,6 +67,38 @@ describe('authService', () => {
     expect(user.name).toBe('Aarti Rao');
     expect(user.role).toBe('manager');
     expect(user.organizationId).toBe('org-1');
+  });
+
+  it('uses the existing account endpoints for all three profile actions', async () => {
+    setAccessToken('test-access-token');
+    fetchMock.mockResolvedValue(jsonResponse({ data: {} }));
+
+    await authService.updateAccountProfile('Aarti Rao');
+    await authService.requestCurrentEmailVerification('test-password');
+    await authService.requestEmailChange('new@example.test', 'test-password');
+
+    expect(fetchMock.mock.calls.map(([url, options]) => ({
+      path: new URL(url, 'http://localhost').pathname,
+      method: options.method,
+      body: JSON.parse(options.body),
+    }))).toEqual([
+      { path: '/api/v1/account/profile', method: 'PATCH', body: { full_name: 'Aarti Rao' } },
+      { path: '/api/v1/account/email/verify-current', method: 'POST', body: { current_password: 'test-password' } },
+      { path: '/api/v1/account/email-change', method: 'POST', body: { new_email: 'new@example.test', current_password: 'test-password' } },
+    ]);
+  });
+
+  it('submits password reauthentication only when supplied for email confirmation', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ data: { confirmed: true } }));
+
+    await authService.confirmEmailChange('change-token');
+    await authService.confirmEmailChange('change-token', 'Password123!');
+
+    expect(fetchMock.mock.calls.map(([, options]) => JSON.parse(options.body))).toEqual([
+      { token: 'change-token' },
+      { token: 'change-token', current_password: 'Password123!' },
+    ]);
+    expect(fetchMock.mock.calls.every(([, options]) => !options.headers.Authorization)).toBe(true);
   });
 
   it('raises when the backend rejects the credentials', async () => {
@@ -171,10 +204,83 @@ describe('authService', () => {
       avatar: 'AR',
       role: 'manager',
       organizationId: 'org-1',
+      organizationName: 'Northwind Technologies',
     });
   });
 
   it('returns null for a missing profile', () => {
     expect(toSessionUser(null)).toBeNull();
+  });
+
+  it('verifies email without changing the authenticated token', async () => {
+    setAccessToken('existing-session-token');
+    fetchMock.mockResolvedValue(jsonResponse({ data: { verified: true } }));
+
+    await authService.verifyEmail('one-time-token');
+
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain('/auth/verify-email');
+    expect(options.body).toBe(JSON.stringify({ token: 'one-time-token' }));
+    expect(options.headers.Authorization).toBeUndefined();
+    expect(getAccessToken()).toBe('existing-session-token');
+  });
+
+  it('normalizes resend email and does not trigger refresh handling', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ data: { accepted: true } }));
+
+    await authService.resendVerification(' ADMIN@Example.COM ');
+
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain('/auth/resend-verification');
+    expect(options.body).toBe(JSON.stringify({ email: 'admin@example.com' }));
+    expect(options.headers.Authorization).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not refresh the session when public verification requests fail', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ error: { code: 'INVALID_VERIFICATION_TOKEN' } }, 400)
+    );
+
+    await expect(authService.verifyEmail('expired-token')).rejects.toMatchObject({ status: 400 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('requests recovery with a normalized email and preserves an existing session', async () => {
+    setAccessToken('existing-session-token');
+    fetchMock.mockResolvedValue(jsonResponse({ data: { cooldown_seconds: 60 } }));
+
+    await authService.forgotPassword('  ADMIN@Example.COM  ');
+
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain('/auth/forgot-password');
+    expect(options.body).toBe(JSON.stringify({ email: 'admin@example.com' }));
+    expect(options.headers.Authorization).toBeUndefined();
+    expect(getAccessToken()).toBe('existing-session-token');
+  });
+
+  it('sends the reset contract without bearer auth or local session changes', async () => {
+    setAccessToken('existing-session-token');
+    fetchMock.mockResolvedValue(jsonResponse({ data: { success: true } }));
+
+    await authService.resetPassword('reset-token', 'StrongPass1!', 'StrongPass1!');
+
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain('/auth/reset-password');
+    expect(options.body).toBe(JSON.stringify({
+      token: 'reset-token', new_password: 'StrongPass1!', confirm_password: 'StrongPass1!',
+    }));
+    expect(options.headers.Authorization).toBeUndefined();
+    expect(getAccessToken()).toBe('existing-session-token');
+  });
+
+  it('never refreshes or clears a session after public recovery errors', async () => {
+    setAccessToken('existing-session-token');
+    fetchMock.mockResolvedValue(jsonResponse({ error: { code: 'INVALID_RESET_TOKEN' } }, 401));
+
+    await expect(authService.resetPassword('expired', 'StrongPass1!', 'StrongPass1!'))
+      .rejects.toMatchObject({ status: 401 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(getAccessToken()).toBe('existing-session-token');
   });
 });

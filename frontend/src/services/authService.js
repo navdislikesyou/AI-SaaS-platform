@@ -38,8 +38,10 @@ export function toSessionUser(profile) {
     fullName,
     role: profile.role,
     organizationId: profile.organization_id || null,
+    organizationName: profile.organization_name || null,
     isActive: profile.is_active !== false,
     tokenVersion: profile.token_version,
+    emailVerifiedAt: profile.email_verified_at ?? null,
     avatar: initials || 'US',
   };
 }
@@ -148,10 +150,73 @@ export async function logout() {
   }
 }
 
+/** Verify an email without changing the authenticated session. */
+export function verifyEmail(token) {
+  return apiClient.post('/auth/verify-email', { token }, { skipAuth: true });
+}
+
+/** Request verification instructions without exposing account existence. */
+export function resendVerification(email) {
+  return apiClient.post(
+    '/auth/resend-verification',
+    { email: String(email || '').trim().toLowerCase() },
+    { skipAuth: true }
+  );
+}
+
+/** Request recovery instructions without revealing whether an account exists. */
+export function forgotPassword(email) {
+  return apiClient.post(
+    '/auth/forgot-password',
+    { email: String(email || '').trim().toLowerCase() },
+    { skipAuth: true }
+  );
+}
+
+/** Redeem a one-time reset token without changing the current browser session. */
+export function resetPassword(token, newPassword, confirmPassword) {
+  return apiClient.post(
+    '/auth/reset-password',
+    { token, new_password: newPassword, confirm_password: confirmPassword },
+    { skipAuth: true }
+  );
+}
+
+export function getAccountProfile() { return apiClient.get('/account/me'); }
+export function changePassword(currentPassword, newPassword, confirmPassword) {
+  return apiClient.post('/account/password', {
+    current_password: currentPassword,
+    new_password: newPassword,
+    confirm_password: confirmPassword,
+  });
+}
+export function updateAccountProfile(fullName) { return apiClient.patch('/account/profile', { full_name: fullName }); }
+export function requestCurrentEmailVerification(currentPassword) { return apiClient.post('/account/email/verify-current', { current_password: currentPassword }); }
+export function confirmCurrentEmail(token) { return apiClient.post('/account/email/verify-current/confirm', { token }, { skipAuth: true }); }
+export function requestEmailChange(newEmail, currentPassword) { return apiClient.post('/account/email-change', { new_email: newEmail, current_password: currentPassword }); }
+export function getEmailChangeStatus() { return apiClient.get('/account/email-change'); }
+export function resendEmailChange() { return apiClient.post('/account/email-change/resend'); }
+export function cancelEmailChange() { return apiClient.post('/account/email-change/cancel'); }
+export function confirmEmailChange(token, currentPassword) { return apiClient.post('/account/email-change/confirm', { token, ...(currentPassword ? { current_password: currentPassword } : {}) }, { skipAuth: true }); }
+
 export const authService = {
   login,
   logout,
   fetchCurrentUser,
   hydrateSession,
   toSessionUser,
+  verifyEmail,
+  resendVerification,
+  forgotPassword,
+  resetPassword,
+  getAccountProfile,
+  changePassword,
+  updateAccountProfile,
+  requestCurrentEmailVerification,
+  confirmCurrentEmail,
+  requestEmailChange,
+  getEmailChangeStatus,
+  resendEmailChange,
+  cancelEmailChange,
+  confirmEmailChange,
 };

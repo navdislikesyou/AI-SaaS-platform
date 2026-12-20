@@ -8,8 +8,10 @@ variables and, when present, a local ``.env`` file.
 from __future__ import annotations
 
 from functools import lru_cache
+from ipaddress import ip_address
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -157,6 +159,30 @@ class Settings(BaseSettings):
     performance_agent_enabled: bool = False
     employee_insights_agent_enabled: bool = False
 
+    #: Public organization registration is opt-in and remains disabled by default.
+    organization_registration_enabled: bool = False
+    email_verification_enabled: bool = False
+    email_change_enabled: bool = False
+    password_reset_enabled: bool = False
+    password_reset_token_expire_seconds: int = Field(default=1800, gt=0, le=86400)
+    password_reset_resend_cooldown_seconds: int = Field(default=60, ge=0, le=3600)
+    password_reset_rate_window_seconds: int = Field(default=3600, gt=0, le=86400)
+    password_reset_account_limit: int = Field(default=5, gt=0, le=100)
+    password_reset_client_limit: int = Field(default=30, gt=0, le=1000)
+    password_reset_trusted_proxy_ips: list[str] = Field(default_factory=list)
+    email_change_resend_cooldown_seconds: int = Field(default=300, ge=0)
+    email_verification_token_expire_seconds: int = Field(default=86_400, gt=0)
+    email_verification_resend_cooldown_seconds: int = Field(default=300, ge=0)
+    email_verification_url: str = "http://localhost:5173/verify-email"
+    transactional_email_provider: str = "local"
+    transactional_email_from: str = ""
+    transactional_email_timeout_seconds: float = Field(default=10.0, gt=0)
+    resend_api_key: str = ""
+    brevo_api_key: str = ""
+    brevo_sender_email: str = ""
+    brevo_sender_name: str = "AXON"
+    local_email_capture_path: Path | None = None
+
     knowledge_chroma_path: Path = Path("knowledge_agent/data/chroma_db")
     knowledge_embedding_model: str = "BAAI/bge-base-en-v1.5"
 
@@ -182,10 +208,53 @@ class Settings(BaseSettings):
     samesite: Literal["lax", "strict", "none"] = "lax"
     trusted_origins: list[str] = ["http://localhost:3000", "http://localhost:5173"]
 
+    @field_validator("password_reset_trusted_proxy_ips")
+    @classmethod
+    def _validate_reset_proxy_ips(cls, value: list[str]) -> list[str]:
+        """Require literal proxy IPs, never arbitrary forwarded hostnames."""
+        for address in value:
+            ip_address(address)
+        return value
+
     @model_validator(mode="after")
     def _validate_jwt_secret(self) -> Settings:
         if self.is_production and not self.jwt_secret_key:
             raise ValueError("JWT_SECRET_KEY must be set when ENVIRONMENT=production.")
+        if self.password_reset_enabled and not self.jwt_secret_key:
+            raise ValueError("JWT_SECRET_KEY must be set when PASSWORD_RESET_ENABLED=true.")
+        if self.password_reset_enabled:
+            frontend_url = urlsplit(self.email_verification_url)
+            if not frontend_url.netloc or frontend_url.scheme not in {"http", "https"}:
+                raise ValueError("EMAIL_VERIFICATION_URL must have an HTTP(S) frontend origin.")
+            if self.is_production and frontend_url.scheme != "https":
+                raise ValueError("EMAIL_VERIFICATION_URL must use HTTPS in production.")
+            if self.is_production and self.transactional_email_provider not in {"resend", "brevo"}:
+                raise ValueError("Password recovery requires Resend or Brevo in production.")
+        if (
+            self.is_production
+            and (self.email_verification_enabled or self.password_reset_enabled)
+            and self.transactional_email_provider == "local"
+        ):
+            raise ValueError(
+                "A non-local transactional email provider is required for production "
+                "email verification."
+            )
+        if self.transactional_email_provider == "resend" and (
+            not self.resend_api_key or not self.transactional_email_from
+        ):
+            raise ValueError(
+                "RESEND_API_KEY and TRANSACTIONAL_EMAIL_FROM must be set "
+                "when TRANSACTIONAL_EMAIL_PROVIDER=resend."
+            )
+        if self.transactional_email_provider == "brevo" and (
+            not self.brevo_api_key
+            or not self.brevo_sender_email
+            or "@" not in self.brevo_sender_email
+        ):
+            raise ValueError(
+                "BREVO_API_KEY and BREVO_SENDER_EMAIL must be set when "
+                "TRANSACTIONAL_EMAIL_PROVIDER=brevo."
+            )
         return self
 
     ollama_base_url: str = "http://localhost:11434"

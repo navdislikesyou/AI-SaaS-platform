@@ -26,13 +26,19 @@ class KnowledgeAgent:
 
     def ingest(self, file_path, reset=False, user_context=None):
 
+        organization_id = self._require_organization(user_context)
+
         documents = self.loader.load_document(file_path)
 
         chunks = self.splitter.split(documents)
 
         self._stamp_ownership(chunks, user_context)
 
-        return self.vector_store.index_documents(chunks, reset=reset)
+        return self.vector_store.index_documents(
+            chunks,
+            reset=reset,
+            organization_id=organization_id,
+        )
 
     def ask(self, question, user_context=None):
 
@@ -108,10 +114,7 @@ Answer:
                 ``organization_id`` from the authenticated principal.
         """
 
-        if not user_context:
-            return
-
-        organization_id = user_context.get("organization_id")
+        organization_id = self._require_organization(user_context)
         owner_id = user_context.get("user_id")
 
         for chunk in chunks:
@@ -119,4 +122,15 @@ Answer:
             if not isinstance(metadata, dict):
                 continue
             metadata["organization_id"] = organization_id
-            metadata["owner_id"] = owner_id
+            if owner_id is None:
+                metadata.pop("owner_id", None)
+            else:
+                metadata["owner_id"] = owner_id
+
+    @staticmethod
+    def _require_organization(user_context):
+        """Return the tenant ID or fail closed for tenant-owned operations."""
+        organization_id = (user_context or {}).get("organization_id")
+        if not isinstance(organization_id, str) or not organization_id.strip():
+            raise ValueError("organization context is required")
+        return organization_id.strip()

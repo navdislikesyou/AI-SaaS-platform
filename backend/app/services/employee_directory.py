@@ -798,8 +798,7 @@ def _rows_from_csv(text: str, display_filename: str) -> list[dict[str, Any]]:
         for index, row in enumerate(reader, start=1):
             if row.get(None) is not None:
                 raise ValidationFailedError(
-                    f"Row {index} in '{display_filename}' has more cells than the "
-                    "header declares.",
+                    f"Row {index} in '{display_filename}' has more cells than the header declares.",
                     details={"filename": display_filename, "row": index},
                 )
 
@@ -891,7 +890,7 @@ def _normalize_records(
 
         if len(email) > _MAX_EMAIL_CHARS or not _EMAIL_PATTERN.match(email):
             raise ValidationFailedError(
-                f"Entry {index} in '{display_filename}' does not have a valid " "'email' address.",
+                f"Entry {index} in '{display_filename}' does not have a valid 'email' address.",
                 details={
                     "filename": display_filename,
                     "row": index,

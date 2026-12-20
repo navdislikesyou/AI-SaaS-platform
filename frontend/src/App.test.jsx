@@ -38,6 +38,8 @@ vi.mock('./context/AuthContext', () => ({
 
 vi.mock('./pages/LandingPage', () => ({ default: () => <div>Landing</div> }));
 vi.mock('./pages/AuthPage', () => ({ default: () => <div>Sign in</div> }));
+vi.mock('./pages/ForgotPasswordPage', () => ({ default: () => <div>Forgot password page</div> }));
+vi.mock('./pages/ResetPasswordPage', () => ({ default: () => <div>Reset password page</div> }));
 vi.mock('./pages/AuthorizationPage', () => ({ default: () => <div>Authorizing</div> }));
 vi.mock('./pages/OrchestratorPage', () => ({ default: () => <div>Command center</div> }));
 vi.mock('./pages/AgentDirectoryPage', () => ({ default: () => <div>Agents</div> }));
@@ -133,5 +135,16 @@ describe('protected routes', () => {
     renderAt('/settings');
 
     expect(await screen.findByText('Settings')).toBeInTheDocument();
+  });
+
+  it('keeps recovery routes public regardless of session state', () => {
+    authState.status = AUTH_STATUS.AUTHENTICATED;
+    renderAt('/forgot-password');
+    expect(screen.getByText('Forgot password page')).toBeInTheDocument();
+  });
+
+  it('opens a reset link without a protected-route redirect', () => {
+    renderAt('/reset-password?token=one-time-token');
+    expect(screen.getByText('Reset password page')).toBeInTheDocument();
   });
 });

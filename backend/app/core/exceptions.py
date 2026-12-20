@@ -63,6 +63,25 @@ class ValidationFailedError(AppError):
     error_code = "VALIDATION_ERROR"
 
 
+class OrganizationRegistrationDisabledError(AppError):
+    """Raised when public organization registration is disabled."""
+
+    status_code = status.HTTP_404_NOT_FOUND
+    error_code = "REGISTRATION_NOT_FOUND"
+    DEFAULT_MESSAGE = "Organization registration is not available."
+
+    def __init__(self) -> None:
+        """Initialize the safe disabled-registration response."""
+        super().__init__(self.DEFAULT_MESSAGE)
+
+
+class RegistrationConflictError(AppError):
+    """Raised when a registration identity is already in use."""
+
+    status_code = status.HTTP_409_CONFLICT
+    error_code = "REGISTRATION_CONFLICT"
+
+
 class UnknownAgentError(AppError):
     """Raised when a requested agent name is not registered."""
 
@@ -180,6 +199,18 @@ class InvalidCredentialsError(AppError):
             details: Optional structured detail payload.
         """
         super().__init__(message or self.DEFAULT_MESSAGE, details)
+
+
+class EmailVerificationRequiredError(AppError):
+    """Raised after valid credentials for an enrolled pending account."""
+
+    status_code = status.HTTP_403_FORBIDDEN
+    error_code = "EMAIL_VERIFICATION_REQUIRED"
+    DEFAULT_MESSAGE = "Email verification is required before sign-in."
+
+    def __init__(self) -> None:
+        """Initialize the safe pending-verification response."""
+        super().__init__(self.DEFAULT_MESSAGE)
 
 
 class ForbiddenError(AppError):

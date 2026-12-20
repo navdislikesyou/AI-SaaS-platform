@@ -7,7 +7,9 @@ import logging
 import re
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+from chromadb import EphemeralClient
 from langchain_chroma import Chroma
 
 logger = logging.getLogger(__name__)
@@ -26,26 +28,33 @@ class ChromaStore:
     def __init__(
         self,
         embedding_model: Any,
-        persist_directory: str | Path,
+        persist_directory: str | Path | None,
         collection_name: str = "knowledge_base",
     ) -> None:
         """Open or create the collection.
 
         Args:
             embedding_model: Embedding function passed through to Chroma.
-            persist_directory: Directory holding the persisted collection.
-                Created if absent.
+            persist_directory: Directory holding the persisted collection, or
+                None for an isolated in-memory collection.
             collection_name: Chroma collection name.
         """
-        self.persist_directory = Path(persist_directory)
+        self.persist_directory = Path(persist_directory) if persist_directory is not None else None
         self.collection_name = collection_name
 
-        self.persist_directory.mkdir(parents=True, exist_ok=True)
+        client = None
+        if self.persist_directory is None:
+            # Chroma shares its in-memory client within the process.
+            self.collection_name = f"local_{uuid4().hex}"
+            client = EphemeralClient()
+        else:
+            self.persist_directory.mkdir(parents=True, exist_ok=True)
 
         self.vector_store = Chroma(
-            collection_name=collection_name,
+            collection_name=self.collection_name,
             embedding_function=embedding_model,
-            persist_directory=str(self.persist_directory),
+            persist_directory=str(self.persist_directory) if self.persist_directory else None,
+            client=client,
         )
 
     @staticmethod
@@ -73,7 +82,9 @@ class ChromaStore:
         stem = Path(source).stem or "document"
         slug = _UNSAFE_ID_CHARS.sub("_", stem)[:48]
 
-        return f"{slug}__p{page}__{index}_{digest}"
+        organization_id = str(metadata.get("organization_id", "unowned"))
+        organization_digest = hashlib.sha256(organization_id.encode("utf-8")).hexdigest()[:12]
+        return f"{organization_digest}_{slug}__p{page}__{index}_{digest}"
 
     def count(self) -> int:
         """Return the number of indexed chunks.
@@ -84,7 +95,12 @@ class ChromaStore:
         result = self.vector_store.get()
         return len(result.get("ids", []))
 
-    def index_documents(self, documents: list[Any], reset: bool = False) -> int:
+    def index_documents(
+        self,
+        documents: list[Any],
+        reset: bool = False,
+        organization_id: str | None = None,
+    ) -> int:
         """Index chunks, replacing any previous content for the same document.
 
         Args:
@@ -94,9 +110,22 @@ class ChromaStore:
         Returns:
             The number of chunks submitted for indexing.
         """
+        if not isinstance(organization_id, str) or not organization_id.strip():
+            raise ValueError("organization context is required")
+        organization_id = organization_id.strip()
+
+        if any(
+            (getattr(document, "metadata", {}) or {}).get("organization_id") != organization_id
+            for document in documents
+        ):
+            raise ValueError("document organization does not match request organization")
+
         if reset:
             logger.info("chroma_reset collection=%s", self.collection_name)
-            self.vector_store.reset_collection()
+            owned = self.vector_store.get(where={"organization_id": organization_id})
+            owned_ids = owned.get("ids", [])
+            if owned_ids:
+                self.vector_store.delete(ids=owned_ids)
 
         if not documents:
             logger.warning("chroma_index_empty collection=%s", self.collection_name)

@@ -193,6 +193,8 @@ def auth_settings(tmp_path: Path) -> Settings:
         jwt_secret_key=_TEST_JWT_SECRET,
         trusted_origins=["http://testserver"],
         samesite="lax",
+        organization_registration_enabled=False,
+        email_verification_enabled=False,
     )
 
 

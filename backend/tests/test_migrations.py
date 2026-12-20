@@ -10,14 +10,15 @@ development database is never opened.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
-from alembic.config import Config
-from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
 
 from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from app.core.config import get_settings
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -157,3 +158,54 @@ def test_the_asyncpg_driver_is_installed_and_resolvable() -> None:
     engine = create_async_engine("postgresql+asyncpg://user:pass@host:5432/db")
 
     assert engine.dialect.driver == "asyncpg"
+
+
+def test_password_reset_upgrade_downgrade_and_reupgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rehearse Phase 3C's additive transition only on isolated SQLite."""
+    url = f"sqlite:///{tmp_path / 'phase3c_rehearsal.db'}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    get_settings.cache_clear()
+    config = _alembic_config()
+    command.upgrade(config, "a5b6c7d8e9f0")
+    engine = create_engine(url)
+    try:
+        assert "password_reset_tokens" not in inspect(engine).get_table_names()
+        command.upgrade(config, "b6c7d8e9f0a1")
+        tables = set(inspect(engine).get_table_names())
+        assert {"password_reset_tokens", "password_reset_rate_limits"} <= tables
+        indexes = {index["name"] for index in inspect(engine).get_indexes("password_reset_tokens")}
+        assert "ix_password_reset_user_created" in indexes
+        checks = {
+            check["name"]
+            for check in inspect(engine).get_check_constraints("password_reset_tokens")
+        }
+        assert "ck_password_reset_purpose" in checks
+        assert any(
+            constraint["column_names"] == ["token_hash"]
+            for constraint in inspect(engine).get_unique_constraints("password_reset_tokens")
+        )
+        assert (
+            inspect(engine).get_foreign_keys("password_reset_tokens")[0]["referred_table"]
+            == "users"
+        )
+        command.downgrade(config, "a5b6c7d8e9f0")
+        assert "password_reset_tokens" not in inspect(engine).get_table_names()
+        command.upgrade(config, "b6c7d8e9f0a1")
+        assert "password_reset_tokens" in inspect(engine).get_table_names()
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql("PRAGMA integrity_check").scalar() == "ok"
+            assert connection.exec_driver_sql("PRAGMA foreign_key_check").all() == []
+        from app.core.database import init_engine, require_migration_head, shutdown_engine
+
+        async def _guard() -> None:
+            init_engine(url)
+            try:
+                await require_migration_head()
+            finally:
+                await shutdown_engine()
+
+        asyncio.run(_guard())
+    finally:
+        engine.dispose()

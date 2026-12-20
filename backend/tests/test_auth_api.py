@@ -18,8 +18,10 @@ from datetime import UTC, datetime, timedelta
 import jwt as pyjwt
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import update
 
 from app.core.config import Settings
+from app.models import Organization
 
 LOGIN_URL = "/api/v1/auth/login"
 REFRESH_URL = "/api/v1/auth/refresh"
@@ -106,6 +108,7 @@ async def test_login_returns_profile_and_access_token(
     assert body["email"] == "admin@example.com"
     assert body["role"] == "admin"
     assert body["organization_id"] == organization.id
+    assert body["organization_name"] == organization.name
     assert body["access_token"]
 
 
@@ -180,7 +183,61 @@ async def test_login_of_a_deactivated_user_returns_401(
     response = await login(auth_client, user.email)
 
     assert response.status_code == 401
+
+
+async def test_login_of_a_user_in_an_inactive_organization_returns_401(
+    auth_client: AsyncClient,
+    make_user,
+    make_organization,
+    session_factory,
+) -> None:
+    """An inactive organization cannot authenticate an otherwise active user."""
+    organization = await make_organization(slug="inactive-org")
+    user = await make_user("inactive-org@example.com", organization_id=organization.id)
+
+    async with session_factory() as session:
+        await session.execute(
+            update(Organization)
+            .where(Organization.id == organization.id)
+            .values(is_active=False)
+        )
+        await session.commit()
+
+    response = await login(auth_client, user.email)
+
+    assert response.status_code == 401
     assert response.json()["error"]["code"] == "INVALID_CREDENTIALS"
+
+
+async def test_refresh_and_access_tokens_stop_working_after_organization_deactivation(
+    auth_client: AsyncClient,
+    make_user,
+    make_organization,
+    session_factory,
+) -> None:
+    """Existing sessions are rejected after their organization is deactivated."""
+    organization = await make_organization(slug="revoked-org")
+    user = await make_user("revoked-org@example.com", organization_id=organization.id)
+    signed_in = await login(auth_client, user.email)
+    access_token = signed_in.json()["access_token"]
+    refresh_token = signed_in.cookies["refresh_token"]
+
+    async with session_factory() as session:
+        await session.execute(
+            update(Organization)
+            .where(Organization.id == organization.id)
+            .values(is_active=False)
+        )
+        await session.commit()
+
+    refresh = await auth_client.post(REFRESH_URL, headers=cookie_header(refresh_token))
+    profile = await auth_client.get(
+        ME_URL,
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
+
+    assert refresh.status_code == 401
+    assert profile.status_code == 401
 
 
 # ---------------------------------------------------------------------------
@@ -365,6 +422,7 @@ async def test_me_returns_the_authenticated_profile(
     assert body["email"] == "admin@example.com"
     assert body["role"] == "admin"
     assert body["organization_id"] == organization.id
+    assert body["organization_name"] == organization.name
     # The profile endpoint never issues a token.
     assert body["access_token"] is None
 
