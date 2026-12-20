@@ -1,41 +1,39 @@
-# Knowledge Agent checks
+# Knowledge Agent developer checks
 
-These are manual verification scripts, not automated tests. Each one loads real
-data or a real model and prints what it finds, so they are slow and have side
-effects. They were previously named `test_*.py`, which made pytest try to
-collect them.
+These standalone checks use local documents or real models. They are not the
+AXON application adapter and are not collected by default pytest. Install the
+[agent dependencies](../../requirements-agents.txt) in the backend environment
+and run from `backend/`. Only use documents you are authorized to read.
 
-They are not collected today because `pyproject.toml` sets
-`testpaths = ["tests"]`, pointing at the backend suite only. That is a
-coincidence of configuration, not a safeguard, and it is why they were renamed.
+| Command module | What it checks |
+| --- | --- |
+| `knowledge_agent.checks.check_loader` | Loads `knowledge_agent/data/documents/sample.pdf`, prints page count, metadata, and a content excerpt |
+| `knowledge_agent.checks.check_splitter` | Loads the same local PDF and prints chunk information |
+| `knowledge_agent.checks.check_embeddings` | Loads the BGE embedding model and prints its vector dimension |
+| `knowledge_agent.checks.check_vectordb` | Loads an explicit local document, embeds and indexes it, then runs a tenant-scoped Chroma search |
+| `knowledge_agent.main` | Interactive Q&A demo with an explicit document and Ollama generation |
 
-Run one directly:
+The loader and splitter scripts require the indicated PDF to be supplied
+locally; it is not a tracked fixture. Model-based checks need model downloads
+or a populated cache. For the Chroma check and Q&A demo, pass a valid non-nil
+organization UUID and an existing local document. There is no default tenant.
+Each creates a distinct in-memory collection, passes the same tenant scope
+to indexing and queries, and never opens or writes the application's persistent
+Chroma index. The UUID labels the isolated demo data; it is not authentication
+to AXON or authorization to read files.
 
-```bash
-cd backend
-python -m knowledge_agent.checks.check_loader
-```
-
-| Script | What it does |
-|---|---|
-| `check_loader.py` | Loads `data/documents/sample.pdf` and prints page count, metadata, and the first 500 characters |
-| `check_splitter.py` | Loads the sample PDF and prints the resulting chunk sizes |
-| `check_embeddings.py` | Loads the BGE embedding model and prints its vector dimension |
-| `check_vectordb.py` | Builds the Chroma store and runs a search against it |
-
-`check_embeddings.py` and `check_vectordb.py` require the agent dependencies.
-See `requirements-agents.txt`.
-
-The vector-store check and standalone Q&A demo require an explicit organization
-UUID and a local document. Each creates its own in-memory index;
-neither opens the AXON application index. The demo also requires Ollama.
-Use only documents you are authorized to read.
+Use your own organization UUID and document path in place of these example values:
 
 ```bash
-cd backend
-python -m knowledge_agent.checks.check_vectordb --organization-id <org-uuid> --document ./sample.pdf
-python -m knowledge_agent.main --organization-id <org-uuid> --document ./sample.pdf
+python -m knowledge_agent.checks.check_vectordb --organization-id 12345678-1234-4234-8234-123456789abc --document ./sample.pdf
+python -m knowledge_agent.main --organization-id 12345678-1234-4234-8234-123456789abc --document ./sample.pdf
 ```
 
-Real automated coverage for this agent is in `backend/tests/`, using fakes. It
-never loads a model.
+The Q&A demo requires the configured Ollama server and generation model. For
+repeatable tests without real inference:
+
+```bash
+python -m pytest tests/test_knowledge_local_tools.py tests/test_knowledge_chroma_isolation.py tests/test_knowledge_adapter.py tests/test_knowledge_documents_api.py
+```
+
+See the [backend agent guide](../../README.md#agents-and-optional-dependencies).

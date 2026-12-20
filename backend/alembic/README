@@ -1,1 +1,38 @@
-Generic single-database configuration.
+AXON database migrations
+========================
+
+This is the Alembic environment for the SQLAlchemy models in app/models.py.
+Run commands from backend/ with the backend environment activated. SQLite is
+the local default; the runtime normalizes SQLite/PostgreSQL URLs to aiosqlite
+and asyncpg. Driver support is not proof of a production PostgreSQL rollout.
+
+Inspect and apply an upgrade:
+
+    alembic heads
+    alembic current
+    alembic upgrade head
+    alembic current
+
+The current repository head is b6c7d8e9f0a1. Its recent revisions add email
+verification, audited send timestamp defaults, email-change requests, and
+password-reset tokens/rate-limit buckets. The application checks for a single
+head and a matching database revision during startup; it does not create or
+upgrade tables automatically.
+
+Before any non-test upgrade, validate the intended DATABASE_URL and the rest
+of the backend settings, stop or coordinate writers, and make a verified
+backup. The Alembic environment can fall back to its configured URL when
+application settings cannot load, so do not run against an unverified target.
+Rehearse the upgrade on a separate copy. Use alembic check against the intended
+migrated development or rehearsal database to detect metadata drift.
+
+Add a forward revision for schema changes; do not edit applied revisions or
+stamp a database to bypass checks. The legacy schema reconciliation utility is
+a narrow SQLite repair tool for its explicitly supported old revision, not
+the normal upgrade path. Review its dry run on a copy before any repair.
+
+Tests (use temporary databases only):
+
+    python -m pytest tests/test_migrations.py
+
+See the backend README (../README.md) for environment and startup details.
