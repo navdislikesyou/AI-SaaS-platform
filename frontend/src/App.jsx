@@ -17,6 +17,11 @@ import PerformanceAIPage from './pages/PerformanceAIPage';
 import InsightsAIPage from './pages/InsightsAIPage';
 import OrganizationPage from './pages/OrganizationPage';
 import SettingsPage from './pages/SettingsPage';
+import OrganizationRegistrationPage from './pages/OrganizationRegistrationPage';
+import OrganizationEmailVerificationPage from './pages/OrganizationEmailVerificationPage';
+import AccountEmailConfirmationPage from './pages/AccountEmailConfirmationPage';
+import ForgotPasswordPage from './pages/ForgotPasswordPage';
+import ResetPasswordPage from './pages/ResetPasswordPage';
 
 /**
  * The screen shown while the session is still being established.
@@ -124,6 +129,12 @@ function AppRoutes() {
       <Routes location={location} key={location.pathname}>
         <Route path="/" element={<LandingPage />} />
         <Route path="/login" element={<LoginRoute />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/register" element={<OrganizationRegistrationPage />} />
+        <Route path="/verify-email" element={<OrganizationEmailVerificationPage />} />
+        <Route path="/verify-current-email" element={<AccountEmailConfirmationPage current />} />
+        <Route path="/confirm-email-change" element={<AccountEmailConfirmationPage />} />
         <Route
           path="/authorizing"
           element={

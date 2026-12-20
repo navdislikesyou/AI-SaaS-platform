@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Navigation from '../components/Navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../context/AuthContext';
 import { ROLES } from '../context/authRoles';
+import { authService } from '../services/authService';
+import ChangePasswordSection from './ChangePasswordSection';
 
 const BASE_TABS = [
   { id: 'profile', label: 'Account Profile' },
@@ -17,7 +19,7 @@ const ADMIN_TABS = [
 ];
 
 export default function SettingsPage() {
-  const { user } = useAuth();
+  const { user, syncAccountProfile } = useAuth();
   const [activeTab, setActiveTab] = useState('profile');
   
   // Modal states
@@ -28,13 +30,126 @@ export default function SettingsPage() {
   // Custom dropdown states
   const [roleDropdownOpen, setRoleDropdownOpen] = useState(false);
   const [selectedRole, setSelectedRole] = useState('Employee');
+  const [fullName, setFullName] = useState(user?.fullName || user?.name || '');
+  const [profileMessage, setProfileMessage] = useState('');
+  const [profileError, setProfileError] = useState('');
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newEmail, setNewEmail] = useState('');
+  const [accountMessage, setAccountMessage] = useState('');
+  const [accountError, setAccountError] = useState('');
+  const [accountLoading, setAccountLoading] = useState(false);
+  const [pendingChange, setPendingChange] = useState(null);
+  const [showPassword, setShowPassword] = useState(false);
+  const [accountProfile, setAccountProfile] = useState(null);
+  const profile = accountProfile || user;
+  const hasVerifiedEmail = Boolean(accountProfile?.email_verified_at || accountProfile?.emailVerifiedAt);
+  const canSaveProfile = fullName.trim().length > 0 && !savingProfile;
+  const canVerifyEmail = currentPassword.trim().length > 0 && !accountLoading;
+  const canRequestEmailChange = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail.trim()) && currentPassword.trim().length > 0 && !accountLoading;
+
+  useEffect(() => {
+    let active = true;
+    let inFlight = false;
+    let refreshQueued = false;
+    let lastRefresh = -Infinity;
+    const refresh = async (force = false) => {
+      if (inFlight) {
+        refreshQueued ||= force;
+        return;
+      }
+      if (!force && Date.now() - lastRefresh < 1000) return;
+      inFlight = true;
+      lastRefresh = Date.now();
+      try {
+        const result = await authService.getAccountProfile();
+        if (!active) return;
+        const next = result?.data || result;
+        setAccountProfile(next);
+        syncAccountProfile?.(next);
+        if (authService.getEmailChangeStatus) {
+          const status = await authService.getEmailChangeStatus();
+          if (active) setPendingChange(status?.data?.pending ? status.data : null);
+        }
+      } catch {
+        // The API client drops the authenticated session if refresh is rejected.
+      } finally {
+        inFlight = false;
+        if (active && refreshQueued) {
+          refreshQueued = false;
+          void refresh(true);
+        }
+      }
+    };
+    const onFocus = () => void refresh();
+    const onVisible = () => { if (document.visibilityState === 'visible') onFocus(); };
+    const onStorage = (event) => {
+      if (event.key === 'axon:account-confirmation') void refresh(true);
+    };
+    void refresh();
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('storage', onStorage);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('storage', onStorage);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [user?.id, syncAccountProfile]);
 
   const TABS = user?.role === ROLES.ADMIN ? [...BASE_TABS, ...ADMIN_TABS] : BASE_TABS;
+
+  const saveProfile = async (event) => {
+    event.preventDefault();
+    setSavingProfile(true);
+    setProfileError('');
+    setProfileMessage('');
+    try {
+      const result = await authService.updateAccountProfile(fullName);
+      if (result?.data) {
+        setAccountProfile(result.data);
+        syncAccountProfile?.(result.data);
+      }
+      setProfileMessage('Profile updated successfully.');
+    } catch {
+      setProfileError('Unable to update your profile.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const requestVerification = async () => {
+    setAccountLoading(true); setAccountError(''); setAccountMessage('');
+    try {
+      await authService.requestCurrentEmailVerification(currentPassword);
+      setAccountMessage('If verification is available, instructions were requested.');
+      setCurrentPassword('');
+    } catch { setAccountError('Unable to request email verification.'); }
+    finally { setAccountLoading(false); }
+  };
+
+  const requestEmailChange = async (event) => {
+    event.preventDefault(); setAccountLoading(true); setAccountError(''); setAccountMessage('');
+    try {
+      const result = await authService.requestEmailChange(newEmail, currentPassword);
+      setPendingChange(result?.data || result); setAccountMessage('Verification instructions were requested.');
+      setCurrentPassword('');
+    } catch { setAccountError('Unable to start the email change.'); }
+    finally { setAccountLoading(false); }
+  };
+
+  const cancelEmailChange = async () => {
+    setAccountLoading(true);
+    try { await authService.cancelEmailChange(); setPendingChange(null); setAccountMessage('Email change cancelled.'); }
+    catch { setAccountError('Unable to cancel the pending email change.'); }
+    finally { setAccountLoading(false); }
+  };
 
   return (
     <div className="agent-page">
       <Navigation />
-      <main className="agent-main" style={{ overflowY: 'auto', padding: '40px 64px' }}>
+      <main className="agent-main settings-main">
         <motion.div
           className="settings-content"
           initial={{ opacity: 0, y: 15 }}
@@ -47,9 +162,9 @@ export default function SettingsPage() {
             WORKSPACE SETTINGS
           </h1>
           
-          <div style={{ display: 'flex', gap: '64px', alignItems: 'flex-start' }}>
+          <div className="settings-layout">
             {/* Sidebar */}
-            <div style={{ width: '240px', flexShrink: 0, display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div className="settings-sidebar">
               {TABS.map(tab => (
                 <button
                   key={tab.id}
@@ -80,18 +195,13 @@ export default function SettingsPage() {
                   <motion.div key="profile" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }}>
                     <div className="settings-section">
                       <h2 className="heading-medium" style={{ fontSize: '1.25rem', marginBottom: '24px' }}>Account Profile</h2>
-                      <div className="settings-card" style={{ background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: '8px', padding: '32px' }}>
+                      <div className="settings-card profile-card">
                         
                         <div style={{ display: 'flex', alignItems: 'center', gap: '24px', marginBottom: '32px' }}>
                           <div style={{ position: 'relative' }}>
                             <div style={{ width: '80px', height: '80px', borderRadius: '50%', background: 'var(--soft-lime)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#060605', fontSize: '1.5rem', fontWeight: 'bold' }}>
                               {user?.avatar || 'US'}
                             </div>
-                            <button style={{ position: 'absolute', bottom: -4, right: -4, background: '#1c1c1c', border: '1px solid rgba(255,255,255,0.2)', borderRadius: '50%', width: '28px', height: '28px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', color: '#f5f4f0' }}>
-                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" />
-                              </svg>
-                            </button>
                           </div>
                           <div>
                             <h3 style={{ fontSize: '1.25rem', fontWeight: 600, color: '#f5f4f0' }}>{user?.name || 'Not logged in'}</h3>
@@ -104,13 +214,40 @@ export default function SettingsPage() {
                         <div className="settings-row" style={{ display: 'flex', gap: '40px' }}>
                           <div style={{ flex: 1 }}>
                             <h3 style={{ fontSize: '1rem', fontWeight: 500, color: '#f5f4f0' }}>Email Address</h3>
-                            <p className="body-text" style={{ fontSize: '0.875rem', marginTop: '4px', opacity: 0.8 }}>{user?.email || '—'}</p>
+                            <p className="profile-readonly-value">{profile?.email || '—'}</p>
                           </div>
                           <div style={{ flex: 1 }}>
                             <h3 style={{ fontSize: '1rem', fontWeight: 500, color: '#f5f4f0' }}>Organization</h3>
-                            <p className="body-text" style={{ fontSize: '0.875rem', marginTop: '4px', opacity: 0.8 }}>{user?.organizationId || '—'}</p>
+                            <p className="profile-readonly-value">{profile?.organization_name || profile?.organizationName || 'Organization Workspace'}</p>
                           </div>
                         </div>
+                        <form onSubmit={saveProfile} className="profile-form">
+                          <label htmlFor="account-full-name">Full name</label>
+                          <input className="axon-input" id="account-full-name" value={fullName} onChange={(event) => setFullName(event.target.value)} required maxLength={191} />
+                          <button className="axon-button axon-button--primary" type="submit" disabled={!canSaveProfile}>{savingProfile ? 'Saving…' : 'Save Changes'}</button>
+                          {profileMessage && <p role="status">{profileMessage}</p>}
+                          {profileError && <p role="alert">{profileError}</p>}
+                        </form>
+                        <section className="email-security" aria-labelledby="email-security-heading">
+                          <h3 id="email-security-heading">Email security</h3>
+                          <p>Current email: <span className="profile-readonly-value">{profile?.email || '—'}</span> {accountProfile && <span className={`status-badge ${hasVerifiedEmail ? 'status-badge--success' : 'status-badge--warning'}`}>{hasVerifiedEmail ? 'Verified' : 'Not verified'}</span>}</p>
+                          {accountProfile && !hasVerifiedEmail && <div className="profile-form">
+                            <label htmlFor="current-email-password">Current password</label>
+                            <div className="password-field"><input className="axon-input" id="current-email-password" type={showPassword ? 'text' : 'password'} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /><button className="password-toggle" type="button" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? 'Hide' : 'Show'}</button></div>
+                            <button className="axon-button axon-button--primary" type="button" onClick={requestVerification} disabled={!canVerifyEmail}>Verify Email</button>
+                          </div>}
+                          <form onSubmit={requestEmailChange} className="profile-form profile-change-form">
+                            <label htmlFor="new-account-email">New email</label>
+                            <input className="axon-input" id="new-account-email" type="email" value={newEmail} onChange={(event) => setNewEmail(event.target.value)} required />
+                            <label htmlFor="change-email-password">Current password</label>
+                            <div className="password-field"><input className="axon-input" id="change-email-password" type={showPassword ? 'text' : 'password'} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /><button className="password-toggle" type="button" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? 'Hide password' : 'Show password'}>{showPassword ? 'Hide' : 'Show'}</button></div>
+                            <button className="axon-button axon-button--primary" type="submit" disabled={!canRequestEmailChange}>Request Email Change</button>
+                          </form>
+                          {pendingChange?.pending && <div role="status">Pending email change for {pendingChange.requested_email}. <button type="button" onClick={cancelEmailChange}>Cancel</button></div>}
+                          {accountMessage && <p role="status">{accountMessage}</p>}
+                          {accountError && <p role="alert">{accountError}</p>}
+                        </section>
+                        <ChangePasswordSection />
                         
                         <div className="divider" style={{ height: '1px', background: 'rgba(255,255,255,0.05)', margin: '24px 0' }} />
                         
@@ -118,10 +255,6 @@ export default function SettingsPage() {
                           <div style={{ flex: 1 }}>
                             <h3 style={{ fontSize: '1rem', fontWeight: 500, color: '#f5f4f0' }}>Access Level</h3>
                             <p className="body-text" style={{ fontSize: '0.875rem', marginTop: '4px', opacity: 0.8 }}>{user?.role || '—'}</p>
-                          </div>
-                          <div style={{ flex: 1 }}>
-                            <h3 style={{ fontSize: '1rem', fontWeight: 500, color: '#f5f4f0' }}>User ID</h3>
-                            <p className="body-text" style={{ fontSize: '0.875rem', marginTop: '4px', opacity: 0.8, fontFamily: 'monospace' }}>{user?.id || '—'}</p>
                           </div>
                         </div>
                       </div>

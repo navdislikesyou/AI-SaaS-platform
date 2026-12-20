@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 from argon2 import PasswordHasher
 from sqlalchemy import (
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -115,6 +116,10 @@ class User(Base):
     )
     is_active: Mapped[bool] = mapped_column(default=True)
     token_version: Mapped[int] = mapped_column(default=0, nullable=False)
+    email_verification_required: Mapped[bool] = mapped_column(default=False, nullable=False)
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     organization_id: Mapped[str | None] = mapped_column(
         ForeignKey("organizations.id", ondelete="SET NULL"),
         nullable=True,
@@ -145,6 +150,9 @@ class User(Base):
     )
     refresh_tokens: Mapped[list[RefreshToken]] = relationship(
         "RefreshToken", back_populates="user", cascade="all, delete-orphan"
+    )
+    email_verification_tokens: Mapped[list[EmailVerificationToken]] = relationship(
+        "EmailVerificationToken", back_populates="user", cascade="all, delete-orphan"
     )
 
     __table_args__ = (
@@ -235,6 +243,106 @@ class RefreshToken(Base):
             "revoked_at": self.revoked_at,
             "created_at": self.created_at,
         }
+
+
+class EmailVerificationToken(Base):
+    """Single-use hashed token for verifying a user's normalized email."""
+
+    __tablename__ = "email_verification_tokens"
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id: Mapped[str] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    email: Mapped[str] = mapped_column(String(191), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    purpose: Mapped[str] = mapped_column(String(40), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
+
+    user: Mapped[User] = relationship("User", back_populates="email_verification_tokens")
+
+    __table_args__ = (Index("ix_email_verification_tokens_user_purpose", "user_id", "purpose"),)
+
+
+class EmailChangeRequest(Base):
+    """A pending, password-confirmed change of one user's email address."""
+
+    __tablename__ = "email_change_requests"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    organization_id: Mapped[str | None] = mapped_column(
+        ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True
+    )
+    current_email: Mapped[str] = mapped_column(String(191), nullable=False)
+    requested_email: Mapped[str] = mapped_column(String(191), nullable=False)
+    new_token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    old_token_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    token_version: Mapped[int] = mapped_column(nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    old_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    new_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    password_confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_resend_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'completed', 'cancelled', 'expired')",
+            name="ck_email_change_status",
+        ),
+        Index("ix_email_change_user_status", "user_id", "status"),
+        Index("ix_email_change_requested_email", "requested_email"),
+    )
+
+
+class PasswordResetToken(Base):
+    """Store a single-use, purpose-isolated password reset token hash."""
+
+    __tablename__ = "password_reset_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False, default="password_reset")
+    email_snapshot: Mapped[str] = mapped_column(String(191), nullable=False)
+    token_version_snapshot: Mapped[int] = mapped_column(nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        CheckConstraint("purpose = 'password_reset'", name="ck_password_reset_purpose"),
+        Index("ix_password_reset_user_created", "user_id", "created_at"),
+    )
+
+
+class PasswordResetRateLimit(Base):
+    """Persist hashed fixed-window rate-limit buckets across API workers."""
+
+    __tablename__ = "password_reset_rate_limits"
+
+    bucket_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    attempts: Mapped[int] = mapped_column(nullable=False, default=1)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (Index("ix_password_reset_rate_expires", "expires_at"),)
 
 
 # ---------------------------------------------------------------------------

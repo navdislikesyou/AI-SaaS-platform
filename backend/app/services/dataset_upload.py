@@ -732,8 +732,7 @@ def _preview_columns(
         )
 
         raise ValidationFailedError(
-            f"'{display_filename}' is not readable as UTF-8 text. Re-save the file "
-            "as UTF-8 CSV.",
+            f"'{display_filename}' is not readable as UTF-8 text. Re-save the file as UTF-8 CSV.",
             details={"filename": display_filename, "expected_encoding": "utf-8"},
         ) from exc
 
@@ -767,8 +766,7 @@ def _preview_columns(
         )
 
         raise ValidationFailedError(
-            f"'{display_filename}' could not be read as a "
-            f"{extension.lstrip('.').upper()} dataset.",
+            f"'{display_filename}' could not be read as a {extension.lstrip('.').upper()} dataset.",
             details={"filename": display_filename},
         ) from exc
 

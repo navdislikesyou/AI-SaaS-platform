@@ -103,6 +103,11 @@ export function AuthProvider({ children }) {
 
   const isAdmin = useCallback(() => hasRole(ROLES.ADMIN), [hasRole]);
   const isManager = useCallback(() => hasRole(ROLES.MANAGER), [hasRole]);
+  const syncAccountProfile = useCallback((profile) => {
+    setUser((current) => current?.id === profile.id && current?.tokenVersion === profile.token_version
+      ? { ...current, ...authService.toSessionUser(profile) }
+      : current);
+  }, []);
 
   const value = useMemo(
     () => ({
@@ -114,11 +119,12 @@ export function AuthProvider({ children }) {
       setIsAuthorizing,
       login,
       logout,
+      syncAccountProfile,
       hasRole,
       isAdmin,
       isManager,
     }),
-    [user, status, isAuthorizing, login, logout, hasRole, isAdmin, isManager]
+    [user, status, isAuthorizing, login, logout, syncAccountProfile, hasRole, isAdmin, isManager]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -1,4 +1,5 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { useAuth } from '../context/AuthContext';
 import { useAgents } from '../hooks/useAgents';
 import { useDocumentUpload } from '../hooks/useDocumentUpload';
 import { useKnowledgeDocuments } from '../hooks/useKnowledgeDocuments';
@@ -34,6 +35,13 @@ const SAMPLE_QUERIES = [
 ];
 
 const INGESTED_DOCS_KEY = 'saas_knowledge_ingested_docs';
+const ORGANIZATION_INGESTED_DOCS_KEY = 'saas_knowledge_ingested_docs_org_';
+const BUNDLED_SAMPLE_DOCUMENT_PATH = 'knowledge_agent/data/documents/AI SaaS Platform.docx';
+const BUNDLED_SAMPLE_DOCUMENT_LABEL = 'AI SaaS Platform — Sample Document';
+
+function isBundledSampleDocument(filePath) {
+  return typeof filePath === 'string' && filePath.replaceAll('\\', '/') === BUNDLED_SAMPLE_DOCUMENT_PATH;
+}
 
 /**
  * Read documents ingested by server path in a previous session.
@@ -46,9 +54,9 @@ const INGESTED_DOCS_KEY = 'saas_knowledge_ingested_docs';
  *
  * @returns {Array<{filePath: string, timestamp: string, chunkCount?: number}>}
  */
-function readIngestedDocs() {
+function readStoredDocuments(key) {
   try {
-    const raw = window.localStorage.getItem(INGESTED_DOCS_KEY);
+    const raw = window.localStorage.getItem(key);
 
     if (!raw) return [];
 
@@ -62,6 +70,20 @@ function readIngestedDocs() {
   }
 }
 
+function readIngestedDocs(organizationId) {
+  const sharedSamples = readStoredDocuments(INGESTED_DOCS_KEY).filter((doc) =>
+    isBundledSampleDocument(doc.filePath),
+  );
+
+  if (!organizationId) return sharedSamples;
+
+  const organizationDocuments = readStoredDocuments(
+    `${ORGANIZATION_INGESTED_DOCS_KEY}${organizationId}`,
+  ).filter((doc) => !isBundledSampleDocument(doc.filePath));
+
+  return [...sharedSamples, ...organizationDocuments];
+}
+
 /**
  * Record a successful server-path ingestion and persist it.
  *
@@ -69,13 +91,16 @@ function readIngestedDocs() {
  *
  * @param {{filePath: string, timestamp: string, chunkCount?: number}} doc
  */
-function registerIngestedDoc(doc) {
-  const existing = readIngestedDocs().filter((entry) => entry.filePath !== doc.filePath);
+function registerIngestedDoc(doc, organizationId) {
+  if (!organizationId || isBundledSampleDocument(doc.filePath)) return readIngestedDocs(organizationId);
+
+  const storageKey = `${ORGANIZATION_INGESTED_DOCS_KEY}${organizationId}`;
+  const existing = readStoredDocuments(storageKey).filter((entry) => entry.filePath !== doc.filePath);
 
   const next = [doc, ...existing];
 
   try {
-    window.localStorage.setItem(INGESTED_DOCS_KEY, JSON.stringify(next));
+    window.localStorage.setItem(storageKey, JSON.stringify(next));
   } catch {
     // Storage unavailable: the list stays in-memory for this session only.
   }
@@ -156,14 +181,21 @@ function formatBytes(bytes) {
 
 export default function KnowledgeAIPage() {
   const location = useLocation();
+  const { user } = useAuth();
+  const organizationId = user?.organizationId || null;
 
   // Ingestion is the entry point: there is nothing to query until a document
   // has been indexed.
   const [activeTab, setActiveTab] = useState('ingest');
   const [query, setQuery] = useState('');
   const [ingestPath, setIngestPath] = useState('');
-  const [ingestedDocs, setIngestedDocs] = useState(readIngestedDocs);
+  const [ingestedDocs, setIngestedDocs] = useState(() => readIngestedDocs(organizationId));
   const [selectedDocId, setSelectedDocId] = useState('');
+
+  useEffect(() => {
+    setIngestedDocs(readIngestedDocs(organizationId));
+    setSelectedDocId('');
+  }, [organizationId]);
 
   // query and ingestion are separate operations with different payload shapes
   // and different result renderings, so each keeps its own state. Sharing one
@@ -204,11 +236,17 @@ export default function KnowledgeAIPage() {
     })),
     ...ingestedDocs.map((doc) => ({
       id: doc.filePath,
-      label: doc.filePath,
+      label: isBundledSampleDocument(doc.filePath)
+        ? BUNDLED_SAMPLE_DOCUMENT_LABEL
+        : doc.filePath,
       detail: formatTimestamp(doc.timestamp),
-      source: 'server-path',
+      source: isBundledSampleDocument(doc.filePath) ? 'sample' : 'legacy',
     })),
   ];
+
+  const sampleDocuments = selectorOptions.filter((doc) => doc.source === 'sample');
+  const companyDocuments = selectorOptions.filter((doc) => doc.source === 'upload');
+  const legacyDocuments = selectorOptions.filter((doc) => doc.source === 'legacy');
 
   const selectedDocument = selectorOptions.find((doc) => doc.id === selectedDocId) || null;
 
@@ -261,7 +299,7 @@ export default function KnowledgeAIPage() {
           filePath: path,
           timestamp: new Date().toISOString(),
           chunkCount: result.data.data.chunk_count,
-        }),
+        }, organizationId),
       );
       setSelectedDocId(path);
     }
@@ -421,15 +459,39 @@ export default function KnowledgeAIPage() {
                             disabled={queryExec.isLoading}
                           >
                             <option value="">Select an ingested document…</option>
-                            {selectorOptions.map((doc) => (
-                              <option key={`${doc.source}-${doc.id}`} value={doc.id}>
-                                {doc.label} — Indexed: {doc.detail}
-                              </option>
-                            ))}
+                            {sampleDocuments.length > 0 && (
+                              <optgroup label="Sample Documents">
+                                {sampleDocuments.map((doc) => (
+                                  <option key={`${doc.source}-${doc.id}`} value={doc.id}>
+                                    {doc.label}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {companyDocuments.length > 0 && (
+                              <optgroup label="Company Documents">
+                                {companyDocuments.map((doc) => (
+                                  <option key={`${doc.source}-${doc.id}`} value={doc.id}>
+                                    {doc.label} — Indexed: {doc.detail}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            {legacyDocuments.length > 0 && (
+                              <optgroup label="Legacy Documents">
+                                {legacyDocuments.map((doc) => (
+                                  <option key={`${doc.source}-${doc.id}`} value={doc.id}>
+                                    {doc.label} — Indexed: {doc.detail}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
                           </select>
                           {selectedDocument && (
                             <div style={{ fontSize: '0.7rem', color: 'rgba(255,255,255,0.45)', marginTop: '6px' }}>
-                              {selectedDocument.label} — Indexed: {selectedDocument.detail}
+                              {selectedDocument.source === 'sample'
+                                ? selectedDocument.label
+                                : `${selectedDocument.label} — Indexed: ${selectedDocument.detail}`}
                             </div>
                           )}
                           <div style={{ fontSize: '0.7rem', color: 'rgba(255,255,255,0.45)', marginTop: '6px' }}>

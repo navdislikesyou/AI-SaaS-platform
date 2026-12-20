@@ -9,21 +9,134 @@ GET /api/v1/auth/me - return authenticated user profile
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import secrets
+import time
+import uuid
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 
 from argon2 import PasswordHasher
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user_from_token
 from app.core.config import Settings, get_settings
 from app.core.database import get_async_session
-from app.models import RefreshToken, User
-from app.schemas import UserPublic
+from app.core.exceptions import EmailVerificationRequiredError, InvalidCredentialsError
+from app.models import Organization, RefreshToken, User
+from app.schemas import (
+    APIResponse,
+    ResendVerificationRequest,
+    UserPublic,
+    VerificationAccepted,
+    VerificationResult,
+    VerifyEmailRequest,
+)
+from app.schemas.password_reset import (
+    ForgotPasswordRequest,
+    PasswordRecoveryAccepted,
+    PasswordResetResult,
+    ResetPasswordRequest,
+)
+from app.services.email_verification import consume_verification_token, issue_resend_token
+from app.services.password_reset import consume_password_reset, request_password_reset
+from app.services.transactional_email import (
+    send_password_changed_email,
+    send_password_reset_email,
+    send_verification_email,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _recovery_client_address(request: Request, settings: Settings) -> str:
+    """Resolve a client IP through only explicitly trusted proxy hops."""
+    peer = request.client.host if request.client else "unknown"
+    if peer not in settings.password_reset_trusted_proxy_ips:
+        return peer
+    forwarded = request.headers.get("x-forwarded-for", "")
+    for candidate in reversed([part.strip() for part in forwarded.split(",") if part.strip()]):
+        try:
+            ipaddress.ip_address(candidate)
+        except ValueError:
+            return peer
+        if candidate not in settings.password_reset_trusted_proxy_ips:
+            return candidate
+    return peer
+
+
+async def _deliver_reset_safely(settings: Settings, recipient: str, name: str, token: str) -> None:
+    """Hide provider failures from the public recovery contract."""
+    with suppress(Exception):
+        await send_password_reset_email(
+            settings=settings, recipient=recipient, name=name, token=token
+        )
+
+
+async def _notify_password_change_safely(
+    settings: Settings, recipient: str, name: str, event_id: str
+) -> None:
+    """Keep a committed reset successful if notification delivery fails."""
+    with suppress(Exception):
+        await send_password_changed_email(
+            settings=settings, recipient=recipient, name=name, event_id=event_id
+        )
+
+
+@router.post("/forgot-password", response_model=APIResponse[PasswordRecoveryAccepted])
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    session: AsyncSession = Depends(get_async_session),
+    settings: Settings = Depends(get_settings),
+) -> APIResponse[PasswordRecoveryAccepted]:
+    """Return an indistinguishable response for every account state."""
+    started = time.monotonic()
+    client_address = _recovery_client_address(request, settings)
+    user, raw_token = await request_password_reset(session, payload.email, client_address, settings)
+    if user is not None and raw_token is not None:
+        background_tasks.add_task(
+            _deliver_reset_safely, settings, user.email, user.full_name, raw_token
+        )
+    # Bound ordinary lookup and rate-limit timing differences without delaying email delivery.
+    import asyncio
+
+    await asyncio.sleep(max(0.0, 0.15 - (time.monotonic() - started)))
+    response.headers["Cache-Control"] = "no-store"
+    return APIResponse(
+        data=PasswordRecoveryAccepted(
+            cooldown_seconds=settings.password_reset_resend_cooldown_seconds
+        ),
+        message="If this email is eligible, password reset instructions will be sent.",
+    )
+
+
+@router.post("/reset-password", response_model=APIResponse[PasswordResetResult])
+async def reset_password(
+    payload: ResetPasswordRequest,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    session: AsyncSession = Depends(get_async_session),
+    settings: Settings = Depends(get_settings),
+) -> APIResponse[PasswordResetResult]:
+    """Replace credentials and revoke sessions without authenticating the caller."""
+    if not settings.password_reset_enabled:
+        raise HTTPException(status_code=404, detail="Password recovery is unavailable.")
+    user = await consume_password_reset(session, payload.token, payload.new_password)
+    background_tasks.add_task(
+        _notify_password_change_safely,
+        settings,
+        user.email,
+        user.full_name,
+        str(uuid.uuid4()),
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return APIResponse(data=PasswordResetResult(), message="Password updated. Please sign in.")
+
 
 #: Path the refresh cookie is scoped to. It has to cover every route that
 #: reads the cookie, logout included: a cookie scoped to the refresh route
@@ -92,18 +205,30 @@ async def login(
     user = result.scalar_one_or_none()
 
     if not user or not user.is_active:
-        from app.core.exceptions import InvalidCredentialsError
-
         raise InvalidCredentialsError()
+
+    if user.organization_id:
+        organization_result = await session.execute(
+            select(Organization.is_active, Organization.name).where(
+                Organization.id == user.organization_id
+            )
+        )
+        organization = organization_result.one_or_none()
+        if organization is None or organization.is_active is not True:
+            raise InvalidCredentialsError()
+        organization_name = organization.name
+    else:
+        organization_name = None
 
     # Verify password with Argon2
     password_hasher = PasswordHasher()
     try:
         password_hasher.verify(user.hashed_password, password)
     except Exception as exc:
-        from app.core.exceptions import InvalidCredentialsError
-
         raise InvalidCredentialsError() from exc
+
+    if user.email_verification_required and user.email_verified_at is None:
+        raise EmailVerificationRequiredError()
 
     # Issue access JWT.
     #
@@ -132,7 +257,25 @@ async def login(
     session.add(new_refresh_token)
     await session.flush()
 
-    # Set refresh token in HttpOnly cookie
+    # A reset or email change may have replaced the credential after Argon2
+    # verification. Never create a fresh session for that stale password.
+    version_changed = await session.execute(
+        update(User)
+        .where(
+            User.id == user.id,
+            User.token_version == new_token_version - 1,
+            User.hashed_password == user.hashed_password,
+            User.is_active.is_(True),
+        )
+        .values(token_version=new_token_version)
+        .returning(User.id)
+    )
+    if version_changed.first() is None:
+        await session.rollback()
+        raise InvalidCredentialsError()
+    await session.commit()
+
+    # The cookie is only issued after the CAS and refresh-token insert commit.
     response.set_cookie(
         key="refresh_token",
         value=refresh_token_raw,
@@ -143,18 +286,13 @@ async def login(
         path=_COOKIE_PATH,
     )
 
-    # Increment token version to invalidate any old refresh tokens
-    await session.execute(
-        update(User).where(User.id == user.id).values(token_version=new_token_version)
-    )
-    await session.commit()
-
     return UserPublic(
         id=user.id,
         email=user.email,
         full_name=user.full_name,
         role=user.role,
         organization_id=user.organization_id,
+        organization_name=organization_name,
         is_active=user.is_active,
         token_version=new_token_version,
         access_token=access_token,
@@ -251,6 +389,32 @@ async def refresh(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    if user.email_verification_required and user.email_verified_at is None:
+        await session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Email address must be verified",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if user.organization_id:
+        organization_result = await session.execute(
+            select(Organization.is_active, Organization.name).where(
+                Organization.id == user.organization_id
+            )
+        )
+        organization = organization_result.one_or_none()
+        if organization is None or organization.is_active is not True:
+            await session.commit()
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Organization not found or inactive",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        organization_name = organization.name
+    else:
+        organization_name = None
+
     # Increment token version to invalidate any other old refresh tokens.
     #
     # The new value is computed before the update and reused afterwards. The
@@ -260,9 +424,19 @@ async def refresh(
     # be refused as revoked.
     new_token_version = user.token_version + 1
 
-    await session.execute(
-        update(User).where(User.id == user.id).values(token_version=new_token_version)
+    version_changed = await session.execute(
+        update(User)
+        .where(User.id == user.id, User.token_version == new_token_version - 1)
+        .values(token_version=new_token_version)
+        .returning(User.id)
     )
+    if version_changed.first() is None:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session was revoked",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     # Issue new refresh token
     new_refresh_token_raw = secrets.token_urlsafe(64)
@@ -306,9 +480,60 @@ async def refresh(
         full_name=user.full_name,
         role=user.role,
         organization_id=org_id,
+        organization_name=organization_name,
         is_active=user.is_active,
         token_version=new_token_version,
         access_token=access_token,
+    )
+
+
+@router.post(
+    "/verify-email",
+    response_model=APIResponse[VerificationResult],
+    status_code=status.HTTP_200_OK,
+)
+async def verify_email(
+    request: VerifyEmailRequest,
+    session: AsyncSession = Depends(get_async_session),
+) -> APIResponse[VerificationResult]:
+    """Verify an email address using one opaque single-use token."""
+    await consume_verification_token(session, request.token)
+    return APIResponse(data=VerificationResult(), message="Email address verified successfully.")
+
+
+@router.post(
+    "/resend-verification",
+    response_model=APIResponse[VerificationAccepted],
+    status_code=status.HTTP_200_OK,
+)
+async def resend_verification(
+    request: ResendVerificationRequest,
+    session: AsyncSession = Depends(get_async_session),
+    settings: Settings = Depends(get_settings),
+) -> APIResponse[VerificationAccepted]:
+    """Request a replacement verification email without account enumeration."""
+    user, raw_token = await issue_resend_token(session, request.email, settings)
+    if user is not None and raw_token is not None:
+        try:
+            organization_name = await session.scalar(
+                select(Organization.name).where(Organization.id == user.organization_id)
+            )
+            await send_verification_email(
+                settings=settings,
+                recipient=user.email,
+                administrator_name=user.full_name,
+                organization_name=organization_name or "AXON",
+                verification_token=raw_token,
+                expires_in_seconds=settings.email_verification_token_expire_seconds,
+            )
+        except Exception:
+            # A pending account remains recoverable through a later resend.
+            pass
+    return APIResponse(
+        data=VerificationAccepted(
+            cooldown_seconds=settings.email_verification_resend_cooldown_seconds
+        ),
+        message="If verification is required, instructions will be sent.",
     )
 
 
@@ -358,18 +583,26 @@ async def logout(
 @router.get("/me", response_model=UserPublic, status_code=status.HTTP_200_OK)
 async def me(
     current_user: User = Depends(get_current_user_from_token),
+    session: AsyncSession = Depends(get_async_session),
 ) -> UserPublic:
     """Return the authenticated user profile.
 
     - Requires valid access JWT in Authorization header
     - Returns 401 with WWW-Authenticate: Bearer if no valid token
     """
+    organization_name = None
+    if current_user.organization_id:
+        organization_name = await session.scalar(
+            select(Organization.name).where(Organization.id == current_user.organization_id)
+        )
+
     return UserPublic(
         id=current_user.id,
         email=current_user.email,
         full_name=current_user.full_name,
         role=current_user.role,
         organization_id=current_user.organization_id,
+        organization_name=organization_name,
         is_active=current_user.is_active,
         token_version=current_user.token_version,
     )

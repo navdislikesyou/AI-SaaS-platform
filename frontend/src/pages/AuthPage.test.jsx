@@ -17,10 +17,15 @@ import AuthPage from './AuthPage';
 
 const auth = vi.hoisted(() => ({
   login: vi.fn(),
+  resend: vi.fn(),
 }));
 
 vi.mock('../context/AuthContext', () => ({
   useAuth: () => auth,
+}));
+
+vi.mock('../services/authService', () => ({
+  resendVerification: (...args) => auth.resend(...args),
 }));
 
 vi.mock('framer-motion', async () => {
@@ -179,13 +184,35 @@ describe('AuthPage', () => {
     expect(screen.queryByText(/remember me/i)).not.toBeInTheDocument();
   });
 
-  it('offers no password reset, because the backend does not implement one', () => {
+  it('links to password recovery', () => {
     render(
       <MemoryRouter initialEntries={['/login']}>
         <AuthPage />
       </MemoryRouter>
     );
 
-    expect(screen.queryByText(/forgot password/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /forgot password/i })).toHaveAttribute('href', '/forgot-password');
+  });
+
+  it('shows verification instructions only for the dedicated backend error code', async () => {
+    const error = Object.assign(new Error('Email address must be verified'), {
+      status: 401,
+      code: 'EMAIL_VERIFICATION_REQUIRED',
+    });
+    auth.login.mockRejectedValue(error);
+    auth.resend.mockResolvedValue({ data: { accepted: true } });
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <AuthPage />
+      </MemoryRouter>
+    );
+    await user.type(screen.getByLabelText(/email address/i), 'pending@example.com');
+    await user.type(screen.getByLabelText(/^password$/i), 'secret');
+    await user.click(screen.getByRole('button', { name: /sign in/i }));
+    expect(await screen.findByText(/verification is required/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^password$/i)).toHaveValue('');
+    await user.click(screen.getByRole('button', { name: /resend verification email/i }));
+    expect(auth.resend).toHaveBeenCalledWith('pending@example.com');
   });
 });

@@ -27,7 +27,18 @@ const BASE_URL = import.meta.env.VITE_API_URL || '/api/v1';
  * session down, and the health probes are public. Retrying any of them would
  * either loop or turn an ordinary failure into a storm of requests.
  */
-const NO_REFRESH_ENDPOINTS = ['/auth/login', '/auth/refresh', '/auth/logout', '/health', '/ready'];
+const NO_REFRESH_ENDPOINTS = [
+  '/auth/login',
+  '/auth/refresh',
+  '/auth/logout',
+  '/auth/verify-email',
+  '/auth/resend-verification',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+  '/organizations/register',
+  '/health',
+  '/ready',
+];
 
 export class ApiError extends Error {
   constructor(message, status = 500, code = 'INTERNAL_ERROR', details = null, requestId = null) {

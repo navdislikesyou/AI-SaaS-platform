@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents.registry import AgentRegistry
 from app.core.config import Settings, get_settings
 from app.core.database import get_async_session
-from app.models import User, UserRole
+from app.models import Organization, User, UserRole
 
 
 async def get_async_session_optional() -> AsyncIterator[AsyncSession | None]:
@@ -103,6 +103,16 @@ async def get_current_user_from_token_optional_principal(
 
     if not user or not user.is_active:
         return None
+
+    if user.email_verification_required and user.email_verified_at is None:
+        return None
+
+    if user.organization_id:
+        organization_result = await session.execute(
+            select(Organization.is_active).where(Organization.id == user.organization_id)
+        )
+        if organization_result.scalar_one_or_none() is not True:
+            return None
 
     # Check token version for revocation
     if user.token_version != token_version:
@@ -403,6 +413,24 @@ async def get_current_user_from_token(
             detail="User not found or inactive",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    if user.email_verification_required and user.email_verified_at is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Email address must be verified",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if user.organization_id:
+        organization_result = await session.execute(
+            select(Organization.is_active).where(Organization.id == user.organization_id)
+        )
+        if organization_result.scalar_one_or_none() is not True:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Organization not found or inactive",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
 
     # Check token version for revocation
     if user.token_version != token_version:

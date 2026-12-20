@@ -6,7 +6,7 @@
  * loading, success, and error rendering — without a backend or a network call.
  */
 
-import { render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,6 +15,7 @@ import KnowledgeAIPage from './KnowledgeAIPage';
 import { AuthProvider } from '../context/AuthContext';
 import { ApiError } from '../services/api';
 import { knowledgeService } from '../services/knowledgeService';
+import { authService } from '../services/authService';
 
 vi.mock('../services/authService', () => ({
   authService: {
@@ -303,6 +304,101 @@ describe('KnowledgeAIPage file format guidance', () => {
 });
 
 describe('KnowledgeAIPage document selector', () => {
+  it('groups the bundled sample separately without counting it as company data', async () => {
+    const user = userEvent.setup();
+
+    vi.mocked(knowledgeService.listDocuments).mockResolvedValue([
+      indexedDocument({ document_id: 'company-1', filename: 'Handbook.pdf' }),
+      indexedDocument({ document_id: 'company-2', filename: 'Policy.docx' }),
+    ]);
+    window.localStorage.setItem(
+      'saas_knowledge_ingested_docs',
+      JSON.stringify([
+        {
+          filePath: 'knowledge_agent/data/documents/AI SaaS Platform.docx',
+          timestamp: '2026-10-09T12:26:00Z',
+        },
+      ]),
+    );
+
+    renderPage();
+    await user.click(screen.getByRole('button', { name: /Ask a Question/i }));
+
+    const select = await screen.findByRole('combobox');
+    expect(screen.getByRole('button', { name: /Company Documents \(2\)/i })).toBeInTheDocument();
+    expect(within(select).getByRole('group', { name: 'Sample Documents' })).toBeInTheDocument();
+    expect(within(select).getByRole('group', { name: 'Company Documents' })).toBeInTheDocument();
+    expect(within(select).getByRole('option', { name: 'AI SaaS Platform — Sample Document' })).toHaveValue(
+      'knowledge_agent/data/documents/AI SaaS Platform.docx',
+    );
+    const sampleOption = within(select).getByRole('option', { name: /AI SaaS Platform.*Sample Document/ });
+    expect(sampleOption).toHaveValue('knowledge_agent/data/documents/AI SaaS Platform.docx');
+    expect(sampleOption.textContent).not.toContain('Indexed:');
+    expect(sampleOption.textContent).not.toContain('knowledge_agent/data/documents');
+    expect(sampleOption.textContent).not.toContain('.docx');
+    expect(within(select).getByRole('option', { name: /Handbook\.pdf.*Indexed:/ })).toBeInTheDocument();
+    expect(within(select).getByRole('option', { name: /Policy\.docx.*Indexed:/ })).toBeInTheDocument();
+
+    await user.selectOptions(select, 'knowledge_agent/data/documents/AI SaaS Platform.docx');
+    expect(select).toHaveValue('knowledge_agent/data/documents/AI SaaS Platform.docx');
+    expect(select.nextElementSibling).toHaveTextContent('AI SaaS Platform — Sample Document');
+  });
+
+  it('scopes legacy ingestion history when accounts switch in one browser', async () => {
+    const user = userEvent.setup();
+    vi.mocked(knowledgeService.listDocuments).mockResolvedValue([]);
+    window.localStorage.setItem(
+      'saas_knowledge_ingested_docs',
+      JSON.stringify([
+        { filePath: 'knowledge_agent/data/documents/AI SaaS Platform.docx', timestamp: '2026-10-09T12:26:00Z' },
+        { filePath: 'knowledge_agent/data/documents/legacy-company-a.docx', timestamp: '2026-10-09T12:26:00Z' },
+      ]),
+    );
+    window.localStorage.setItem(
+      'saas_knowledge_ingested_docs_org_org-a',
+      JSON.stringify([{ filePath: 'uploads/org-a-handbook.pdf', timestamp: '2026-10-10T12:26:00Z' }]),
+    );
+    window.localStorage.setItem(
+      'saas_knowledge_ingested_docs_org_org-b',
+      JSON.stringify([{ filePath: 'uploads/org-b-handbook.pdf', timestamp: '2026-10-11T12:26:00Z' }]),
+    );
+
+    vi.mocked(authService.hydrateSession).mockResolvedValue({
+      id: 'admin-a',
+      email: 'admin-a@example.com',
+      full_name: 'Admin A',
+      role: 'admin',
+      organizationId: 'org-a',
+      is_active: true,
+      token_version: 1,
+    });
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: /Ask a Question/i }));
+    let select = await screen.findByRole('combobox');
+    expect(select.textContent).toContain('AI SaaS Platform — Sample Document');
+    expect(select.textContent).toContain('uploads/org-a-handbook.pdf');
+    expect(select.textContent).not.toContain('legacy-company-a.docx');
+    expect(select.textContent).not.toContain('uploads/org-b-handbook.pdf');
+
+    cleanup();
+    vi.mocked(authService.hydrateSession).mockResolvedValue({
+      id: 'admin-b',
+      email: 'admin-b@example.com',
+      full_name: 'Admin B',
+      role: 'admin',
+      organizationId: 'org-b',
+      is_active: true,
+      token_version: 1,
+    });
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: /Ask a Question/i }));
+    select = await screen.findByRole('combobox');
+    expect(select.textContent).toContain('AI SaaS Platform — Sample Document');
+    expect(select.textContent).toContain('uploads/org-b-handbook.pdf');
+    expect(select.textContent).not.toContain('legacy-company-a.docx');
+    expect(select.textContent).not.toContain('uploads/org-a-handbook.pdf');
+  });
+
   it('offers an already indexed document for questioning', async () => {
     const user = userEvent.setup();
 

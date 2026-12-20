@@ -95,6 +95,5 @@ class PerformanceAgentAdapter(PlaceholderAgentAdapter):
                 guard exists for a direct ``run`` call.
         """
         raise NotImplementedError(
-            "The Performance Analyzer runs as a background job. "
-            "Use POST /api/v1/performance/jobs."
+            "The Performance Analyzer runs as a background job. Use POST /api/v1/performance/jobs."
         )
